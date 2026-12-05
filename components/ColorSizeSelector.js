@@ -291,7 +291,7 @@ export default function ColorSizeSelector({
       {/* Pant selector — optional product-level add-on. "None" covers
           "without pant". Price shown is added on top of the base price. */}
       <AddonSelector
-        label="Pant"
+        label="Added Products"
         options={pantOptions}
         activeId={activePantId}
         onChange={onPantChange}
@@ -300,7 +300,7 @@ export default function ColorSizeSelector({
 
       {/* Shawl selector — same pattern as Pant */}
       <AddonSelector
-        label="Shawl"
+        label="Added Products"
         options={shawlOptions}
         activeId={activeShawlId}
         onChange={onShawlChange}
