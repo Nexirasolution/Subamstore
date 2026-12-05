@@ -67,14 +67,24 @@ export default function CheckoutPage() {
   const [shipping, setShipping] = useState(null);
   const [freeShippingAbove, setFreeShippingAbove] = useState(null);
   const [shippingLoading, setShippingLoading] = useState(false);
+  const [shippingRefresh, setShippingRefresh] = useState(0); // bump to force a recalculation
 
-  const discountedSubtotal = subtotal - discount;
+  // Never let the discount exceed the subtotal.
+  const safeDiscount = Math.min(Math.max(0, discount), subtotal);
+  const discountedSubtotal = subtotal - safeDiscount;
   const total = shipping !== null ? Math.round(discountedSubtotal + shipping) : null;
 
   const totalQty = items.reduce((sum, i) => sum + (i.qty || 0), 0);
 
+  // A coupon discount is calculated for a specific subtotal. If the cart
+  // changes, drop it so the customer re-applies it instead of seeing a
+  // stale discount that the server would not honour.
+  useEffect(() => {
+    setDiscount(0);
+  }, [subtotal]);
+
   // Single place that builds the line items sent to the server, so the
-  // shipping estimate, Razorpay order and final order all use the same data
+  // Razorpay order and final order use the same data
   // (including pant/shawl add-ons, which change the price).
   const buildOrderItems = useCallback(
     () =>
@@ -93,52 +103,71 @@ export default function CheckoutPage() {
     [items]
   );
 
-  const fetchShipping = useCallback(async () => {
-    setShippingLoading(true);
-    try {
-      const res = await fetch('/api/admin/settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          subtotal: discountedSubtotal,
-          totalQty,
-          state: form.state,
-          items: items.map((i) => ({
-            productId: i.productId,
-            qty: i.qty,
-            isCombo: i.isCombo || false,
-            comboId: i.comboId
-          }))
-        })
-      });
-      const data = await res.json();
-      if (res.ok) {
-        setShipping(data.shippingCost);
-        setFreeShippingAbove(data.freeShippingAbove);
-      } else {
-        toast.error(data.error || 'Could not calculate shipping');
-      }
-    } catch {
-      toast.error('Could not calculate shipping');
-    } finally {
-      setShippingLoading(false);
+  // Shipping estimate. Uses an AbortController so a slow, older response can
+  // never overwrite a newer one (which could show the wrong shipping fee).
+  useEffect(() => {
+    if (items.length === 0) {
+      setShipping(null);
+      return undefined;
     }
-  }, [discountedSubtotal, totalQty, items, form.state]);
 
-  useEffect(() => { fetchShipping(); }, [fetchShipping]);
+    const controller = new AbortController();
+
+    (async () => {
+      setShippingLoading(true);
+      try {
+        const res = await fetch('/api/admin/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            subtotal: discountedSubtotal,
+            totalQty,
+            state: form.state,
+            items: items.map((i) => ({
+              productId: i.productId,
+              qty: i.qty,
+              isCombo: i.isCombo || false,
+              comboId: i.comboId
+            }))
+          })
+        });
+        const data = await res.json();
+        if (res.ok) {
+          setShipping(data.shippingCost);
+          setFreeShippingAbove(data.freeShippingAbove);
+        } else {
+          setShipping(null);
+          toast.error(data.error || 'Could not calculate shipping');
+        }
+      } catch (err) {
+        if (err.name === 'AbortError') return;
+        setShipping(null);
+        toast.error('Could not calculate shipping');
+      } finally {
+        if (!controller.signal.aborted) setShippingLoading(false);
+      }
+    })();
+
+    return () => controller.abort();
+  }, [discountedSubtotal, totalQty, items, form.state, shippingRefresh]);
 
   function update(field, value) { setForm((f) => ({ ...f, [field]: value })); }
 
   async function applyCoupon() {
     if (!coupon.trim()) return;
-    const res = await fetch('/api/coupons/validate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code: coupon, subtotal })
-    });
-    const data = await res.json();
-    if (data.valid) { setDiscount(data.discount); toast.success(data.message); }
-    else { setDiscount(0); toast.error(data.message); }
+    try {
+      const res = await fetch('/api/coupons/validate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: coupon, subtotal })
+      });
+      const data = await res.json();
+      if (data.valid) { setDiscount(Number(data.discount) || 0); toast.success(data.message); }
+      else { setDiscount(0); toast.error(data.message); }
+    } catch {
+      toast.error('Could not apply coupon');
+    }
   }
 
   async function validateStockBeforeOrder() {
@@ -166,7 +195,7 @@ export default function CheckoutPage() {
 
       if (data.valid) return true;
 
-      data.issues.forEach((issue) => {
+      (data.issues || []).forEach((issue) => {
         const key = cartKey(issue);
         if (issue.reason === 'unavailable' || issue.reason === 'out_of_stock') {
           toast.error(`${issue.name || 'An item'} is out of stock and was removed from your cart`);
@@ -187,11 +216,31 @@ export default function CheckoutPage() {
     }
   }
 
-  async function placeOrder() {
-    if (!form.name || !form.phone || !form.line1 || !form.city || !form.state || !form.pincode) {
-      toast.error('Please fill all required fields'); return;
+  function validateForm() {
+    if (!form.name.trim() || !form.phone.trim() || !form.line1.trim() || !form.city.trim() || !form.state || !form.pincode.trim()) {
+      toast.error('Please fill all required fields');
+      return false;
     }
+    const phoneDigits = form.phone.replace(/\D/g, '');
+    if (!(phoneDigits.length === 10 || (phoneDigits.length === 12 && phoneDigits.startsWith('91')))) {
+      toast.error('Please enter a valid 10-digit phone number');
+      return false;
+    }
+    if (!/^\d{6}$/.test(form.pincode.trim())) {
+      toast.error('Please enter a valid 6-digit pincode');
+      return false;
+    }
+    if (form.email.trim() && !/^\S+@\S+\.\S+$/.test(form.email.trim())) {
+      toast.error('Please enter a valid email address');
+      return false;
+    }
+    return true;
+  }
+
+  async function placeOrder() {
+    if (submitting) return;
     if (items.length === 0) { toast.error('Your cart is empty'); return; }
+    if (!validateForm()) return;
     if (shipping === null) { toast.error('Shipping is still being calculated, please wait'); return; }
 
     setSubmitting(true);
@@ -203,6 +252,7 @@ export default function CheckoutPage() {
     }
 
     const orderItems = buildOrderItems();
+    const customer = { name: form.name.trim(), phone: form.phone.trim(), email: form.email.trim() };
 
     try {
       if (paymentMethod === 'razorpay') {
@@ -211,7 +261,7 @@ export default function CheckoutPage() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             items: orderItems,
-            customer: { name: form.name, phone: form.phone, email: form.email },
+            customer,
             shippingAddress: form,
             couponCode: coupon,
             expectedTotal: total
@@ -220,7 +270,13 @@ export default function CheckoutPage() {
         const orderData = await orderRes.json();
         if (!orderRes.ok) {
           toast.error(orderData.error || 'Payment gateway error');
-          if (orderRes.status === 409) fetchShipping();
+          if (orderRes.status === 409) setShippingRefresh((n) => n + 1);
+          setSubmitting(false);
+          return;
+        }
+
+        if (!window.Razorpay) {
+          toast.error('Payment window failed to load. Please refresh and try again.');
           setSubmitting(false);
           return;
         }
@@ -231,38 +287,50 @@ export default function CheckoutPage() {
           currency: 'INR',
           name: 'Subham stores',
           order_id: orderData.order.id,
-          prefill: { name: form.name, contact: form.phone, email: form.email },
+          prefill: { name: customer.name, contact: customer.phone, email: customer.email },
           theme: { color: NAVY_DARK },
           handler: async function (response) {
-            const finalRes = await fetch('/api/orders', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                items: orderItems,
-                customer: { name: form.name, phone: form.phone, email: form.email },
-                shippingAddress: form,
-                couponCode: coupon,
-                paymentMethod: 'razorpay',
-                razorpayOrderId: response.razorpay_order_id,
-                razorpayPaymentId: response.razorpay_payment_id,
-                razorpaySignature: response.razorpay_signature
-              })
-            });
-            const finalData = await finalRes.json();
-            if (finalRes.ok) {
-              clearCart();
-              router.push(`/order-success/${finalData.order._id}`);
-            } else {
-              toast.error(
-                `Payment received — confirming your order. If it doesn't appear shortly, contact support with payment ID ${response.razorpay_payment_id}.`,
-                { duration: 8000 }
-              );
-              clearCart();
-              router.push('/');
+            try {
+              const finalRes = await fetch('/api/orders', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  items: orderItems,
+                  customer,
+                  shippingAddress: form,
+                  couponCode: coupon,
+                  paymentMethod: 'razorpay',
+                  razorpayOrderId: response.razorpay_order_id,
+                  razorpayPaymentId: response.razorpay_payment_id,
+                  razorpaySignature: response.razorpay_signature
+                })
+              });
+              const finalData = await finalRes.json();
+              if (finalRes.ok) {
+                clearCart();
+                router.push(`/order-success/${finalData.order._id}`);
+                return;
+              }
+            } catch (err) {
+              console.error('Order confirmation failed', err);
+            } finally {
+              setSubmitting(false);
             }
-            setSubmitting(false);
+
+            // Payment succeeded but confirmation failed; the webhook will
+            // still create the order from the stored pending payload.
+            toast.error(
+              `Payment received — confirming your order. If it doesn't appear shortly, contact support with payment ID ${response.razorpay_payment_id}.`,
+              { duration: 8000 }
+            );
+            clearCart();
+            router.push('/');
           },
           modal: { ondismiss: () => setSubmitting(false) }
+        });
+        rzp.on?.('payment.failed', (resp) => {
+          toast.error(resp?.error?.description || 'Payment failed. Please try again.');
+          setSubmitting(false);
         });
         rzp.open();
       } else {
@@ -271,7 +339,7 @@ export default function CheckoutPage() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             items: orderItems,
-            customer: { name: form.name, phone: form.phone, email: form.email },
+            customer,
             shippingAddress: form,
             couponCode: coupon,
             paymentMethod: 'cod'
@@ -288,7 +356,7 @@ export default function CheckoutPage() {
     }
   }
 
-  const placeOrderDisabled = submitting || shippingLoading || checkingStock || shipping === null;
+  const placeOrderDisabled = submitting || shippingLoading || checkingStock || shipping === null || items.length === 0;
 
   const amountToFreeShipping =
     freeShippingAbove !== null && freeShippingAbove > 0
@@ -353,7 +421,7 @@ export default function CheckoutPage() {
                 maxLength={6}
                 autoComplete="postal-code"
                 value={form.pincode}
-                onChange={(e) => update('pincode', e.target.value)}
+                onChange={(e) => update('pincode', e.target.value.replace(/\D/g, ''))}
                 className={inputClass}
               />
               <input
@@ -384,6 +452,24 @@ export default function CheckoutPage() {
             ))}
           </div>
 
+          {/* Coupon */}
+          <div className="mt-4 flex gap-2">
+            <input
+              placeholder="Coupon code"
+              value={coupon}
+              onChange={(e) => setCoupon(e.target.value)}
+              className={inputClass}
+            />
+            <button
+              type="button"
+              onClick={applyCoupon}
+              className="shrink-0 px-4 text-sm border rounded-[3px] transition-colors hover:bg-[#C9A227] hover:text-[#071A3A]"
+              style={{ borderColor: GOLD, color: NAVY }}
+            >
+              Apply
+            </button>
+          </div>
+
           <div style={{ height: '1px', background: LINE }} className="my-4" />
 
           <div className="space-y-1.5 text-sm">
@@ -391,10 +477,10 @@ export default function CheckoutPage() {
               <span>Subtotal</span>
               <span>{formatINR(subtotal)}</span>
             </div>
-            {discount > 0 && (
+            {safeDiscount > 0 && (
               <div className="flex justify-between" style={{ color: NAVY }}>
                 <span>Discount</span>
-                <span>−{formatINR(discount)}</span>
+                <span>−{formatINR(safeDiscount)}</span>
               </div>
             )}
             <div className="flex justify-between" style={{ color: INK_SOFT }}>

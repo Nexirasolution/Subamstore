@@ -10,20 +10,66 @@ import { INDIAN_STATES } from '@/lib/indianStates';
 const inputCls = 'w-full min-w-0 border rounded-lg px-3 py-2.5 sm:py-2 text-base sm:text-sm mt-1';
 const smallInputCls = 'w-full min-w-0 border rounded-lg px-3 py-2.5 sm:px-2 sm:py-2 text-base sm:text-sm';
 
+// Keeps every field defined so inputs are always controlled.
+function normalizeSettings(s = {}) {
+  return {
+    ...s,
+    storeName: s.storeName ?? '',
+    whatsapp: s.whatsapp ?? '',
+    instagram: s.instagram ?? '',
+    address: s.address ?? '',
+    weightPerPiece: s.weightPerPiece ?? '',
+    pricePerKg: s.pricePerKg ?? '',
+    defaultShippingCharge: s.defaultShippingCharge ?? '',
+    freeShippingAbove: s.freeShippingAbove ?? '',
+    seoTitle: s.seoTitle ?? '',
+    seoDescription: s.seoDescription ?? '',
+    stateShipping: (s.stateShipping || []).map((r) => ({
+      state: r.state,
+      pricePerKg: r.pricePerKg ?? '',
+      freeShippingAbove: r.freeShippingAbove ?? ''
+    }))
+  };
+}
+
 export default function AdminSettingsPage() {
   const [form, setForm] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [loadError, setLoadError] = useState(false);
 
   useEffect(() => {
     fetch('/api/admin/settings')
-      .then((r) => r.json())
-      .then((d) => setForm({ ...d.settings, stateShipping: d.settings?.stateShipping || [] }));
+      .then((r) => {
+        if (!r.ok) throw new Error('load failed');
+        return r.json();
+      })
+      .then((d) => setForm(normalizeSettings(d.settings)))
+      .catch(() => {
+        setLoadError(true);
+        toast.error('Could not load settings');
+      });
   }, []);
 
   async function submit(e) {
     e.preventDefault();
-    const res = await fetch('/api/admin/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(form) });
-    if (res.ok) toast.success('Settings saved');
-    else toast.error('Could not save settings');
+    if (saving) return;
+    setSaving(true);
+    try {
+      // Server coerces numbers and strips protected fields.
+      const res = await fetch('/api/admin/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(form)
+      });
+      if (!res.ok) throw new Error('save failed');
+      const d = await res.json();
+      setForm(normalizeSettings(d.settings)); // show what was actually saved
+      toast.success('Settings saved');
+    } catch {
+      toast.error('Could not save settings');
+    } finally {
+      setSaving(false);
+    }
   }
 
   // ── State-wise shipping rules ─────────────────────────────────────
@@ -34,7 +80,7 @@ export default function AdminSettingsPage() {
     if (!next) return toast.error('All states already added');
     setForm((f) => ({
       ...f,
-      stateShipping: [...(f.stateShipping || []), { state: next, pricePerKg: '', freeShippingAbove: '' }]
+      stateShipping: [...f.stateShipping, { state: next, pricePerKg: '', freeShippingAbove: '' }]
     }));
   }
 
@@ -50,6 +96,9 @@ export default function AdminSettingsPage() {
     setForm((f) => ({ ...f, stateShipping: f.stateShipping.filter((_, i) => i !== idx) }));
   }
 
+  const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
+
+  if (loadError) return <p className="text-red-600">Could not load settings. Please refresh.</p>;
   if (!form) return <p className="text-brand-ink/50">Loading...</p>;
 
   return (
@@ -58,87 +107,62 @@ export default function AdminSettingsPage() {
       <form onSubmit={submit} className="card-soft p-4 sm:p-5 space-y-4 sm:space-y-3">
         <div>
           <label className="text-sm font-medium">Store Name</label>
-          <input className={inputCls} value={form.storeName} onChange={(e) => setForm({ ...form, storeName: e.target.value })} />
+          <input className={inputCls} value={form.storeName} onChange={set('storeName')} />
         </div>
         <div>
           <label className="text-sm font-medium">WhatsApp Number (with country code)</label>
-          <input className={inputCls} inputMode="tel" value={form.whatsapp} onChange={(e) => setForm({ ...form, whatsapp: e.target.value })} />
+          <input className={inputCls} inputMode="tel" value={form.whatsapp} onChange={set('whatsapp')} />
         </div>
         <div>
           <label className="text-sm font-medium">Instagram Handle</label>
-          <input className={inputCls} value={form.instagram} onChange={(e) => setForm({ ...form, instagram: e.target.value })} />
+          <input className={inputCls} value={form.instagram} onChange={set('instagram')} />
         </div>
         <div>
           <label className="text-sm font-medium">Address</label>
-          <input className={inputCls} value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} />
+          <input className={inputCls} value={form.address} onChange={set('address')} />
         </div>
 
         {/* Weight-based shipping. Each product has its own weight (set on the
             product form). Total order weight = sum of (product weight × qty),
-            rounded up to the next whole kg, then charged at price/kg.
+            rounded up to the next whole kg (minimum 1 kg), then charged at price/kg.
             "Default Weight per Piece" is used only for products with no weight. */}
         <p className="text-sm font-semibold pt-2">Shipping (default rates)</p>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-3">
           <div>
             <label className="text-sm font-medium">Default Weight per Piece (grams)</label>
-            <input
-              type="number"
-              inputMode="numeric"
-              className={inputCls}
-              value={form.weightPerPiece}
-              onChange={(e) => setForm({ ...form, weightPerPiece: Number(e.target.value) })}
-            />
+            <input type="number" inputMode="numeric" min="0" className={inputCls} value={form.weightPerPiece} onChange={set('weightPerPiece')} />
           </div>
           <div>
             <label className="text-sm font-medium">Price per Kg (₹)</label>
-            <input
-              type="number"
-              inputMode="numeric"
-              className={inputCls}
-              value={form.pricePerKg}
-              onChange={(e) => setForm({ ...form, pricePerKg: Number(e.target.value) })}
-            />
+            <input type="number" inputMode="numeric" min="0" className={inputCls} value={form.pricePerKg} onChange={set('pricePerKg')} />
           </div>
         </div>
         <p className="text-xs text-brand-ink/50 -mt-1">
           Weight per piece is used only for products that have no weight set. Each product's own weight
-          takes priority. Total weight is rounded up to the next whole kg × Price per Kg. These default
-          rates apply to every state that has no state-wise rule below.
+          takes priority. Total weight is rounded up to the next whole kg (minimum 1 kg) × Price per Kg.
+          These default rates apply to every state that has no state-wise rule below.
         </p>
         <p className="text-xs text-brand-ink/50 -mt-1">
           e.g. 3 pieces of 250g + 1 piece of 600g = 1350g → rounds up to 2kg → 2 × ₹60 = ₹120 shipping.
+          A single light item is still billed for 1 kg.
         </p>
 
         <div>
           <label className="text-sm font-medium">Default Shipping Charge (₹)</label>
-          <input
-            type="number"
-            inputMode="numeric"
-            className={inputCls}
-            value={form.defaultShippingCharge}
-            onChange={(e) => setForm({ ...form, defaultShippingCharge: Number(e.target.value) })}
-          />
+          <input type="number" inputMode="numeric" min="0" className={inputCls} value={form.defaultShippingCharge} onChange={set('defaultShippingCharge')} />
           <p className="text-xs text-brand-ink/50 mt-1">
             Used instead of the weight calculation if the Price per Kg is 0, or if the cart has no weight
-            (no product weight and Default Weight per Piece is 0).
+            (no product weight and Default Weight per Piece is 0). This is a flat charge for the whole order.
           </p>
         </div>
 
         <div>
           <label className="text-sm font-medium">Free Shipping Above (₹)</label>
-          <input
-            type="number"
-            inputMode="numeric"
-            className={inputCls}
-            value={form.freeShippingAbove}
-            onChange={(e) => setForm({ ...form, freeShippingAbove: Number(e.target.value) })}
-          />
+          <input type="number" inputMode="numeric" min="0" className={inputCls} value={form.freeShippingAbove} onChange={set('freeShippingAbove')} />
         </div>
 
         {/* State-wise shipping — overrides the default Price per Kg (and
-            optionally Free Shipping Above) for customers in that state.
-            Phones: each rule is a small card (state on top, two fields below).
-            sm and up: a single compact row. */}
+            optionally Free Shipping Above) for customers in that state. */}
         <div className="border rounded-lg p-3 mt-2">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
             <p className="text-sm font-semibold">State-wise shipping</p>
@@ -162,11 +186,10 @@ export default function AdminSettingsPage() {
           <div className="space-y-3 sm:space-y-2">
             {form.stateShipping.map((rule, idx) => (
               <div
-                key={idx}
+                key={rule.state}
                 className="grid grid-cols-2 gap-2 border rounded-lg p-3 bg-white/40
                            sm:grid-cols-[minmax(0,1fr)_90px_110px_auto] sm:items-center sm:border-0 sm:p-0 sm:bg-transparent"
               >
-                {/* State + (mobile) delete button */}
                 <div className="col-span-2 sm:col-span-1 flex items-center gap-2 min-w-0">
                   <select
                     className={`${smallInputCls} flex-1`}
@@ -212,7 +235,6 @@ export default function AdminSettingsPage() {
                   />
                 </div>
 
-                {/* Desktop delete button */}
                 <button
                   type="button"
                   onClick={() => removeStateRule(idx)}
@@ -228,13 +250,15 @@ export default function AdminSettingsPage() {
 
         <div>
           <label className="text-sm font-medium">SEO Title</label>
-          <input className={inputCls} value={form.seoTitle} onChange={(e) => setForm({ ...form, seoTitle: e.target.value })} />
+          <input className={inputCls} value={form.seoTitle} onChange={set('seoTitle')} />
         </div>
         <div>
           <label className="text-sm font-medium">SEO Description</label>
-          <textarea rows={3} className={inputCls} value={form.seoDescription} onChange={(e) => setForm({ ...form, seoDescription: e.target.value })} />
+          <textarea rows={3} className={inputCls} value={form.seoDescription} onChange={set('seoDescription')} />
         </div>
-        <button className="btn-primary text-sm w-full sm:w-auto py-3 sm:py-2">Save Settings</button>
+        <button disabled={saving} className="btn-primary text-sm w-full sm:w-auto py-3 sm:py-2 disabled:opacity-60">
+          {saving ? 'Saving…' : 'Save Settings'}
+        </button>
       </form>
     </div>
   );

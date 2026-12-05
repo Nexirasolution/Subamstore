@@ -10,6 +10,7 @@ import OrderItemModal from '@/components/admin/OrderItemModal';
 
 const STATUSES = ['placed', 'confirmed', 'packed', 'shipped', 'delivered', 'cancelled', 'returned'];
 const STORE_NAME = 'Subham Stores';
+const EMPTY_COURIER = { partner: '', trackingId: '', awbNumber: '' };
 
 // Accepts 10-digit numbers, 0-prefixed, or 91-prefixed. Returns null if invalid.
 function normalizeIndianPhone(phone) {
@@ -18,6 +19,20 @@ function normalizeIndianPhone(phone) {
   if (digits.length === 11 && digits.startsWith('0')) return `91${digits.slice(1)}`;
   if (digits.length === 12 && digits.startsWith('91')) return digits;
   return null;
+}
+
+// Subtotal / discount / shipping with safe fallbacks for older orders that
+// were saved before these fields existed.
+function getBreakdown(order) {
+  const items = order?.items || [];
+  const itemsTotal = items.reduce((s, i) => s + (Number(i.price) || 0) * (Number(i.qty) || 0), 0);
+  const total = Number(order?.total) || 0;
+  const subtotal = Number.isFinite(order?.subtotal) ? order.subtotal : itemsTotal;
+  const discount = Number(order?.discount) || 0;
+  const shipping = Number.isFinite(order?.shippingFee)
+    ? order.shippingFee
+    : Math.max(0, total - subtotal + discount);
+  return { subtotal, discount, shipping, total };
 }
 
 // Builds the pre-filled WhatsApp text for a given status
@@ -47,13 +62,15 @@ function buildWhatsAppMessage(order, kind) {
     .filter(Boolean)
     .join('\n');
 
+  const { shipping, total } = getBreakdown(order);
+  const totalLine = `Total: ${formatINR(total)}${shipping > 0 ? ` (incl. shipping ${formatINR(shipping)})` : ''}`;
   const footer = `\n\n- ${STORE_NAME}`;
 
   switch (kind) {
     case 'placed':
-      return `Hi ${name}, thank you for your order ${no}! 🎉\n\n${itemLines}\n\nTotal: ${formatINR(order.total)}\n\nWe will confirm it shortly.${footer}`;
+      return `Hi ${name}, thank you for your order ${no}! 🎉\n\n${itemLines}\n\n${totalLine}\n\nWe will confirm it shortly.${footer}`;
     case 'confirmed':
-      return `Hi ${name}, your order ${no} has been confirmed ✅\n\n${itemLines}\n\nTotal: ${formatINR(order.total)}${footer}`;
+      return `Hi ${name}, your order ${no} has been confirmed ✅\n\n${itemLines}\n\n${totalLine}${footer}`;
     case 'packed':
       return `Hi ${name}, your order ${no} has been packed 📦 and will be shipped soon.${footer}`;
     case 'shipped':
@@ -74,7 +91,7 @@ export default function AdminOrderDetailPage() {
   const [order, setOrder] = useState(null);
   const [products, setProducts] = useState([]);
   const [categories, setCategories] = useState([]);
-  const [courier, setCourier] = useState({ partner: '', trackingId: '', awbNumber: '' });
+  const [courier, setCourier] = useState(EMPTY_COURIER);
   const [modalItem, setModalItem] = useState(null); // { item, image, categoryName, productSku }
   const [notFound, setNotFound] = useState(false);
 
@@ -83,7 +100,7 @@ export default function AdminOrderDetailPage() {
   const [waMessage, setWaMessage] = useState('');
 
   async function load() {
-    if (!id) return; // guard: params not ready yet, avoids /api/orders/undefined
+    if (!id) return; // params not ready yet, avoids /api/orders/undefined
     try {
       const res = await fetch(`/api/orders/${id}`);
       if (!res.ok) {
@@ -93,7 +110,7 @@ export default function AdminOrderDetailPage() {
       }
       const data = await res.json();
       setOrder(data.order);
-      setCourier(data.order?.courier || { partner: '', trackingId: '', awbNumber: '' });
+      setCourier({ ...EMPTY_COURIER, ...(data.order?.courier || {}) });
     } catch (err) {
       console.error(err);
       toast.error(err.message || 'Failed to load order');
@@ -131,13 +148,21 @@ export default function AdminOrderDetailPage() {
   }
 
   async function updateStatus(status) {
-    const res = await fetch(`/api/orders/${id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status }) });
+    const res = await fetch(`/api/orders/${id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status })
+    });
     if (res.ok) { toast.success('Status updated'); load(); }
     else toast.error('Failed to update status');
   }
 
   async function saveCourier() {
-    const res = await fetch(`/api/orders/${id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ courier }) });
+    const res = await fetch(`/api/orders/${id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ courier })
+    });
     if (res.ok) { toast.success('Courier details saved'); load(); }
     else toast.error('Failed to save courier details');
   }
@@ -153,6 +178,9 @@ export default function AdminOrderDetailPage() {
   if (!order) return <p className="text-brand-ink/50">Loading...</p>;
 
   const phoneValid = !!normalizeIndianPhone(order.customer?.phone);
+  const { subtotal, discount, shipping, total } = getBreakdown(order);
+  const orderItems = order.items || [];
+  const addressLine1 = [order.shippingAddress?.line1, order.shippingAddress?.line2].filter(Boolean).join(', ');
 
   return (
     <div className="max-w-2xl">
@@ -161,8 +189,11 @@ export default function AdminOrderDetailPage() {
 
       <div className="card-soft p-5 mb-4">
         <h2 className="font-semibold mb-2">Items</h2>
-        {order.items.map((item, i) => {
+        {orderItems.map((item, i) => {
           const resolved = resolveOrderItem(item, index);
+          const variant = [item.color, item.size, item.sleeveType, item.zipType, item.pantOption?.name, item.shawlOption?.name]
+            .filter(Boolean)
+            .join('/');
           return (
             <button
               key={i}
@@ -178,7 +209,7 @@ export default function AdminOrderDetailPage() {
                   <span className="w-10 h-10 rounded-md bg-brand-ink/5 shrink-0" />
                 )}
                 <span>
-                  {item.name} ({[item.color, item.size, item.sleeveType, item.zipType, item.pantOption?.name, item.shawlOption?.name].filter(Boolean).join('/')}) x{item.qty}
+                  {item.name}{variant ? ` (${variant})` : ''} x{item.qty}
                   {resolved.product?.sku && (
                     <span className="block text-xs text-brand-ink/50">Product SKU: {resolved.product.sku}</span>
                   )}
@@ -191,14 +222,48 @@ export default function AdminOrderDetailPage() {
             </button>
           );
         })}
-        <div className="flex justify-between font-bold mt-2 border-t pt-2"><span>Total</span><span>{formatINR(order.total)}</span></div>
+
+        {/* Price breakdown: items + shipping - discount = total */}
+        <div className="mt-3 border-t pt-3 text-sm space-y-1">
+          <div className="flex justify-between text-brand-ink/70">
+            <span>Items subtotal</span>
+            <span>{formatINR(subtotal)}</span>
+          </div>
+          {discount > 0 && (
+            <div className="flex justify-between text-green-700">
+              <span>Discount{order.couponCode ? ` (${order.couponCode})` : ''}</span>
+              <span>− {formatINR(discount)}</span>
+            </div>
+          )}
+          <div className="flex justify-between text-brand-ink/70">
+            <span>Shipping</span>
+            <span>{shipping > 0 ? formatINR(shipping) : 'Free'}</span>
+          </div>
+          <div className="flex justify-between font-bold border-t pt-2 mt-1">
+            <span>Total</span>
+            <span>{formatINR(total)}</span>
+          </div>
+          <p className="text-xs text-brand-ink/50 pt-1 capitalize">
+            {order.paymentMethod === 'cod' ? 'Cash on delivery' : 'Paid online'} · payment {order.paymentStatus}
+          </p>
+        </div>
+
+        {order.notes && (
+          <p className="mt-3 text-xs rounded-lg bg-amber-50 text-amber-800 px-3 py-2">{order.notes}</p>
+        )}
       </div>
 
       <div className="card-soft p-5 mb-4">
         <h2 className="font-semibold mb-2">Customer & Shipping</h2>
         <p className="text-sm">{order.customer?.name} — {order.customer?.phone}</p>
-        <p className="text-sm text-brand-ink/70">{order.shippingAddress?.line1}, {order.shippingAddress?.line2}</p>
-        <p className="text-sm text-brand-ink/70">{order.shippingAddress?.city}, {order.shippingAddress?.state} - {order.shippingAddress?.pincode}</p>
+        {order.customer?.email && <p className="text-sm text-brand-ink/70">{order.customer.email}</p>}
+        <p className="text-sm text-brand-ink/70">{addressLine1}</p>
+        <p className="text-sm text-brand-ink/70">
+          {order.shippingAddress?.city}, {order.shippingAddress?.state} - {order.shippingAddress?.pincode}
+        </p>
+        {order.shippingAddress?.landmark && (
+          <p className="text-xs text-brand-ink/50">Landmark: {order.shippingAddress.landmark}</p>
+        )}
       </div>
 
       <div className="card-soft p-5 mb-4">
