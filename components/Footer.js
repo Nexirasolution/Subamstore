@@ -65,7 +65,7 @@ export default async function Footer() {
 
           <p className="inline-flex items-center gap-1.5 mt-4 text-[11px] font-normal tracking-wide" style={{ color: INK_SOFT }}>
             <span className="w-1.5 h-1.5 rounded-full" style={{ background: GOLD }} />
-            Online sales only
+            Online and Offline Sales
           </p>
         </div>
 
