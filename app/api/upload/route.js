@@ -6,10 +6,9 @@ import sharp from 'sharp';
 export const runtime = 'nodejs';
 
 // ── Limits ────────────────────────────────────────────────────────────────
-const MAX_IMAGE_BYTES = 100 * 1024 * 1024; // raw upload ceiling; everything under it is compressed
+// No size limit for images: whatever the size, it is compressed and uploaded.
 const MAX_VIDEO_BYTES = 50 * 1024 * 1024;  // videos are buffered in memory, keep modest
 const MAX_IMAGE_WIDTH = 1920;
-const MAX_INPUT_PIXELS = 100_000_000;      // decompression-bomb guard
 const TARGET_BYTES = 400 * 1024;           // aim for output under ~400 KB
 const QUALITY_STEPS = [80, 72, 64, 56, 48];
 const WIDTH_STEPS = [1920, 1600, 1280, 1024];
@@ -41,7 +40,7 @@ async function compressImage(input, animated) {
     for (const quality of QUALITY_STEPS) {
       const out = await sharp(input, {
         failOn: 'none',
-        limitInputPixels: MAX_INPUT_PIXELS,
+        limitInputPixels: false, // no pixel cap (also disables decompression-bomb guard)
         animated,
         sequentialRead: true,
       })
@@ -82,10 +81,10 @@ export async function POST(req) {
     return NextResponse.json({ error: 'Only images and videos can be uploaded' }, { status: 415 });
   }
 
-  const maxBytes = isVideo ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES;
-  if (file.size > maxBytes) {
+  // Size limit applies to videos only; images are always compressed.
+  if (isVideo && file.size > MAX_VIDEO_BYTES) {
     return NextResponse.json(
-      { error: `File too large (max ${Math.round(maxBytes / 1024 / 1024)} MB)` },
+      { error: `Video too large (max ${Math.round(MAX_VIDEO_BYTES / 1024 / 1024)} MB)` },
       { status: 413 }
     );
   }
