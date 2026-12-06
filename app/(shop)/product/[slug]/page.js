@@ -7,6 +7,7 @@ import { Fraunces, Inter } from 'next/font/google';
 import { ShoppingBag, Zap, Heart, Share2, ChevronLeft, ChevronRight, X, Minus, Plus, Ruler } from 'lucide-react';
 import { formatINR } from '@/lib/utils';
 import { getSizeStock, getCombinedStock } from '@/lib/stock';
+import { sizePrice, lowestVariantPrice, variantHasPriceRange } from '@/lib/price';
 import { resizeImage, buildSrcSet } from '@/lib/image';
 import { useCart } from '@/components/CartContext';
 import ColorSizeSelector from '@/components/ColorSizeSelector';
@@ -104,20 +105,29 @@ export default function ProductPage() {
 
   const { product, related } = data;
   const images = activeVariant?.images || [];
-  const discount = activeVariant?.compareAtPrice > activeVariant?.price
-    ? Math.round(((activeVariant.compareAtPrice - activeVariant.price) / activeVariant.compareAtPrice) * 100)
-    : 0;
 
   const sizeChartImages = product.sizeChart?.length ? product.sizeChart : (product.category?.sizeChart || []);
 
   const selectedSizeStock = getSizeStock(activeVariant, activeSize);
   const sizeOutOfStock = !!activeSize && selectedSizeStock <= 0;
 
+  // ── Pricing ──
+  // Each size can have its own price (falls back to the variant price).
+  // Before a size is picked, show the lowest price with "From" when sizes differ.
+  const variantPrice = activeSize
+    ? sizePrice(activeVariant, activeSize)
+    : lowestVariantPrice(activeVariant);
+  const showFrom = !activeSize && variantHasPriceRange(activeVariant);
+
+  const discount = activeVariant?.compareAtPrice > variantPrice
+    ? Math.round(((activeVariant.compareAtPrice - variantPrice) / activeVariant.compareAtPrice) * 100)
+    : 0;
+
   const selectedPant = product.pantOptions?.find((p) => p._id === activePantId) || null;
   const selectedShawl = product.shawlOptions?.find((s) => s._id === activeShawlId) || null;
   const addonTotal = (selectedPant?.price || 0) + (selectedShawl?.price || 0);
-  const unitPrice = (activeVariant?.price || 0) + addonTotal;
-  const unitCompareAtPrice = activeVariant?.compareAtPrice > activeVariant?.price
+  const unitPrice = variantPrice + addonTotal;
+  const unitCompareAtPrice = activeVariant?.compareAtPrice > variantPrice
     ? activeVariant.compareAtPrice + addonTotal
     : 0;
 
@@ -200,6 +210,7 @@ export default function ProductPage() {
       shawlOption: selectedShawl
         ? { id: selectedShawl._id, name: selectedShawl.name, price: selectedShawl.price, image: selectedShawl.image, sku: selectedShawl.sku }
         : null,
+      // includes the selected size's own price + add-ons
       price: unitPrice,
       qty,
       stock,
@@ -355,6 +366,9 @@ export default function ProductPage() {
               </h1>
 
               <div className="flex items-baseline flex-wrap gap-x-3 gap-y-1 mt-4">
+                {showFrom && (
+                  <span className="text-xs" style={{ color: GOLD_PALE, opacity: 0.8 }}>From</span>
+                )}
                 <span className={`${display.className} text-[28px] sm:text-[34px] leading-none`} style={{ color: GOLD, fontWeight: 500 }}>
                   {formatINR(unitPrice)}
                 </span>
@@ -522,6 +536,7 @@ export default function ProductPage() {
         >
           <div className="shrink-0">
             <p className={`${display.className} text-lg leading-none`} style={{ color: NAVY, fontWeight: 500 }}>
+              {showFrom && <span className="text-[11px] mr-1" style={{ color: NEUTRAL }}>From</span>}
               {formatINR(unitPrice)}
             </p>
             {unitCompareAtPrice > unitPrice && (

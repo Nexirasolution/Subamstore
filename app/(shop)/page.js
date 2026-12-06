@@ -19,6 +19,7 @@ import Link from 'next/link';
 import { formatINR } from '@/lib/utils';
 import { resizeImage, buildSrcSet } from '@/lib/image';
 import { ArrowRight, Tag } from 'lucide-react';
+import { lowestVariantPrice } from '@/lib/price';
 
 // Same display face as the product page, so the storefront reads as one brand.
 const display = Fraunces({ subsets: ['latin'], weight: ['400', '500'], style: ['normal', 'italic'], display: 'swap' });
@@ -45,10 +46,12 @@ const FONT_SANS = "'Helvetica Neue', Helvetica, Arial, sans-serif";
 // Adjust these if your storefront routes differ.
 const productHref = (slug) => `/product/${slug}`;
 const BEST_SELLERS_HREF = '/products?flag=bestseller';
+const TOP_SELLERS_HREF = '/products?flag=topseller';
 const NEW_ARRIVALS_HREF = '/products?flag=newarrival';
 const FEATURED_HREF = '/products?flag=featured';
 
 const BEST_SELLER_LIMIT = 5; // 1 feature + 4 ranked rows
+const TOP_SELLER_LIMIT = 4;
 const NEW_ARRIVAL_LIMIT = 6;
 const FEATURED_LIMIT = 5; // 1 hero + 4 mosaic tiles
 
@@ -65,6 +68,7 @@ const THUMB_WIDTHS = [160, 240, 360];
 const RUNWAY_WIDTHS = [300, 450, 700];
 const MOSAIC_WIDTHS = [300, 450, 700];
 const MOSAIC_HERO_WIDTHS = [480, 720, 1080];
+const TOP_WIDTHS = [300, 450, 700];
 
 // Only the FIRST variant and its FIRST image are shown, so don't ship every
 // colour/image of every product into the page HTML.
@@ -78,7 +82,7 @@ function slimProduct(p) {
 
 async function getData() {
   await dbConnect();
-  const [banners, bestSellers, newArrivals, featured, reviews, combos, categories] = await Promise.all([
+  const [banners, bestSellers, newArrivals, featured, topSellers, reviews, combos, categories] = await Promise.all([
     Banner.find({ isActive: true }).sort({ sortOrder: 1 }).lean(),
     Product.find({ isActive: true, isBestSeller: true })
       .sort({ soldCount: -1, createdAt: -1 })
@@ -95,6 +99,11 @@ async function getData() {
       .limit(FEATURED_LIMIT)
       .select(PRODUCT_FIELDS)
       .lean(),
+    Product.find({ isActive: true, isTopSeller: true })
+      .sort({ soldCount: -1, createdAt: -1 })
+      .limit(TOP_SELLER_LIMIT)
+      .select(PRODUCT_FIELDS)
+      .lean(),
     Review.find({ isApproved: true, isFeatured: true }).populate('product', 'name').limit(10).lean(),
     Combo.find({ isActive: true }).select(COMBO_FIELDS).limit(6).lean(),
     Category.find({ isActive: true, parent: null }).select(CATEGORY_FIELDS).limit(10).lean(),
@@ -106,6 +115,7 @@ async function getData() {
       bestSellers: bestSellers.map(slimProduct),
       newArrivals: newArrivals.map(slimProduct),
       featured: featured.map(slimProduct),
+      topSellers: topSellers.map(slimProduct),
       reviews,
       combos,
       categories,
@@ -115,7 +125,8 @@ async function getData() {
 
 // ── Small helpers ──
 const coverOf = (p) => p.variants?.[0]?.images?.[0];
-const priceOf = (p) => p.variants?.[0]?.price ?? p.basePrice ?? 0;
+// Lowest price across the first variant's sizes (sizes can have their own price).
+const priceOf = (p) => (p.variants?.[0] ? lowestVariantPrice(p.variants[0]) : p.basePrice ?? 0);
 const compareOf = (p) => {
   const c = p.variants?.[0]?.compareAtPrice;
   return c > priceOf(p) ? c : 0;
@@ -462,8 +473,76 @@ function NewArrivals({ products }) {
   );
 }
 
+// ── Top sellers: a clean cream-band grid with gold "Top seller" tags ──
+function TopSellers({ products }) {
+  if (!products.length) return null;
+
+  return (
+    <section className="py-16 sm:py-24" style={{ background: CREAM, fontFamily: FONT_SANS }}>
+      <div className="max-w-6xl mx-auto px-4">
+        <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-3 mb-10 sm:mb-14">
+          <div>
+            <h2 className={`${display.className} italic text-3xl sm:text-5xl leading-[1.05]`} style={{ color: NAVY, fontWeight: 400 }}>
+              Top sellers
+            </h2>
+            <p className="mt-3 text-sm sm:text-base max-w-md" style={{ color: INK_SOFT }}>
+              Customer favourites that keep flying off the rail.
+            </p>
+          </div>
+          <Link
+            href={TOP_SELLERS_HREF}
+            className="flex items-center gap-1.5 text-sm font-semibold underline underline-offset-4 decoration-[#C9A227] hover:gap-2.5 transition-all"
+            style={{ color: NAVY }}
+          >
+            See all top sellers <ArrowRight size={14} />
+          </Link>
+        </div>
+
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
+          {products.map((p) => {
+            const cover = coverOf(p);
+            return (
+              <Link key={p._id} href={productHref(p.slug)} className="group block">
+                <div className="relative aspect-[3/4] overflow-hidden" style={{ background: WHITE, border: `1px solid ${HAIRLINE}` }}>
+                  {cover && (
+                    <img
+                      src={resizeImage(cover, 450)}
+                      srcSet={buildSrcSet(cover, TOP_WIDTHS)}
+                      sizes="(max-width: 1024px) 50vw, 25vw"
+                      alt={p.name}
+                      width={450}
+                      height={600}
+                      loading="lazy"
+                      decoding="async"
+                      className="absolute inset-0 w-full h-full object-cover object-top transition-transform duration-700 group-hover:scale-[1.04] motion-reduce:transition-none"
+                    />
+                  )}
+                  <span
+                    className="absolute top-3 left-3 px-2.5 py-1 text-[10px] font-bold uppercase tracking-[2px]"
+                    style={{ background: GOLD, color: NAVY_DEEP }}
+                  >
+                    Top seller
+                  </span>
+                </div>
+                <div className="pt-4 text-center">
+                  <h3 className={`${display.className} text-lg leading-snug line-clamp-2`} style={{ color: INK, fontWeight: 400 }}>
+                    {p.name}
+                  </h3>
+                  <div className="mt-1.5 flex justify-center">
+                    <Price product={p} />
+                  </div>
+                </div>
+              </Link>
+            );
+          })}
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export default async function HomePage() {
-  const { banners, bestSellers, newArrivals, featured, reviews, combos, categories } = await getData();
+  const { banners, bestSellers, newArrivals, featured, topSellers, reviews, combos, categories } = await getData();
 
   return (
     <div className="overflow-x-hidden" style={{ background: WHITE }}>
@@ -484,6 +563,9 @@ export default async function HomePage() {
 
       {/* Featured collection — bento mosaic on a navy band */}
       <FeaturedCollection products={featured} />
+
+      {/* Top sellers — cream grid */}
+      <TopSellers products={topSellers} />
 
       {/* Combo Offers */}
       {combos.length > 0 && (

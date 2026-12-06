@@ -8,6 +8,7 @@ import slugify from 'slugify';
 import { requireAdmin } from '@/lib/apiAuth';
 import { generateSku } from '@/lib/sku';
 import { productMatchesAge } from '@/lib/age';
+import { minProductPrice } from '@/lib/price';
 
 // GET /api/products?category=slug&size=M&age=2-3 Y&minPrice=0&maxPrice=2000&sort=newest&page=1&limit=20&flag=bestseller
 // Pass limit=all to skip pagination entirely and return every matching product.
@@ -40,6 +41,8 @@ export async function GET(req) {
     // Shop by age (matched after the query, see below).
     const age = searchParams.get('age');
 
+    // basePrice holds the LOWEST price across all sizes, so price filters
+    // and sorting work off the "from" price.
     const minPrice = searchParams.get('minPrice');
     const maxPrice = searchParams.get('maxPrice');
     if (minPrice || maxPrice) {
@@ -150,8 +153,9 @@ export const POST = requireAdmin(async (req) => {
     const exists = await Product.findOne({ slug });
     if (exists) return NextResponse.json({ error: 'A product with this slug already exists' }, { status: 409 });
 
+    // Lowest price across every variant AND every per-size price.
     const basePrice = body.variants?.length
-      ? Math.min(...body.variants.map((v) => v.price))
+      ? minProductPrice(body.variants)
       : body.basePrice || 0;
 
     // body already carries sizeChart / isReadyToShip / sleeveOptions /

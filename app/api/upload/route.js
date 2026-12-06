@@ -4,17 +4,35 @@ import { randomUUID } from 'crypto';
 import sharp from 'sharp';
 
 export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
 
 // ── Limits ────────────────────────────────────────────────────────────────
-// No size limit for images: whatever the size, it is compressed and uploaded.
-const MAX_VIDEO_BYTES = 50 * 1024 * 1024;  // videos are buffered in memory, keep modest
+// No size limit for images (PNG, JPG, WebP, AVIF, GIF, ...): whatever the
+// size, they are compressed and uploaded. Videos stay capped because they
+// are buffered in memory and cannot be compressed here.
+const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
 const MAX_IMAGE_WIDTH = 1920;
-const TARGET_BYTES = 400 * 1024;           // aim for output under ~400 KB
+const TARGET_BYTES = 400 * 1024;          // aim for output under ~400 KB
 const QUALITY_STEPS = [80, 72, 64, 56, 48];
 const WIDTH_STEPS = [1920, 1600, 1280, 1024];
 
-// SVG is vector, so leave it as is. GIF is handled below (kept animated).
+// SVG is vector, so leave it as is.
 const PASSTHROUGH_IMAGES = new Set(['image/svg+xml']);
+
+// Some browsers / drag-drop sources send an empty file.type (it happens with
+// PNGs). Fall back to the file extension so those uploads are not rejected.
+const EXT_TO_MIME = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  avif: 'image/avif',
+  svg: 'image/svg+xml',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
+};
 
 const r2 = new S3Client({
   region: 'auto',
@@ -31,29 +49,41 @@ function safeExt(name) {
     : '';
 }
 
-// Resize + convert to WebP. If the result is still too big, lower quality,
-// then lower width, until it fits TARGET_BYTES (or we run out of steps).
+// Compress to WebP (keeps PNG transparency). The big original is decoded and
+// downscaled ONCE into a raw pixel buffer; the quality/width retries then run
+// on that small buffer, so even a 100 MB PNG is only decoded a single time.
 async function compressImage(input, animated) {
+  // Animated GIFs: keep the animation, a single pass only.
+  if (animated) {
+    return sharp(input, { failOn: 'none', limitInputPixels: false, animated: true })
+      .resize({ width: MAX_IMAGE_WIDTH, withoutEnlargement: true })
+      .webp({ quality: QUALITY_STEPS[2], effort: 4 })
+      .toBuffer();
+  }
+
+  const { data, info } = await sharp(input, {
+    failOn: 'none',
+    limitInputPixels: false,
+    sequentialRead: true,
+  })
+    .rotate() // apply EXIF orientation, strips metadata (incl. GPS)
+    .resize({ width: MAX_IMAGE_WIDTH, withoutEnlargement: true })
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  const rawOpts = { raw: { width: info.width, height: info.height, channels: info.channels } };
   let best = null;
 
-  for (const width of WIDTH_STEPS.filter((w) => w <= MAX_IMAGE_WIDTH)) {
+  for (const width of WIDTH_STEPS) {
     for (const quality of QUALITY_STEPS) {
-      const out = await sharp(input, {
-        failOn: 'none',
-        limitInputPixels: false, // no pixel cap (also disables decompression-bomb guard)
-        animated,
-        sequentialRead: true,
-      })
-        .rotate() // apply EXIF orientation, strips metadata (incl. GPS)
+      const out = await sharp(data, rawOpts)
         .resize({ width, withoutEnlargement: true })
-        .webp({ quality, effort: 4 })
+        .webp({ quality, alphaQuality: Math.min(quality + 10, 100), effort: 4 })
         .toBuffer();
 
       if (!best || out.length < best.length) best = out;
       if (out.length <= TARGET_BYTES) return out;
     }
-    // Animated images are expensive to retry many times, so stop after one width.
-    if (animated) break;
   }
   return best; // smallest we could get
 }
@@ -73,7 +103,8 @@ export async function POST(req) {
     return NextResponse.json({ error: 'No file' }, { status: 400 });
   }
 
-  const type = file.type || '';
+  let ext = safeExt(file.name);
+  const type = file.type || EXT_TO_MIME[ext] || '';
   const isImage = type.startsWith('image/');
   const isVideo = type.startsWith('video/');
 
@@ -98,9 +129,8 @@ export async function POST(req) {
 
   let body = Buffer.from(await file.arrayBuffer());
   let contentType = type || 'application/octet-stream';
-  let ext = safeExt(file.name);
 
-  // ── Always compress images (sharp is required, never silently skipped) ──
+  // ── Always compress images (PNG, JPG, WebP, AVIF, GIF) ──
   if (isImage && !PASSTHROUGH_IMAGES.has(type)) {
     try {
       body = await compressImage(body, type === 'image/gif');

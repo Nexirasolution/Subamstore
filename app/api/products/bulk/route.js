@@ -4,12 +4,14 @@ import Product from '@/models/Product';
 import Category from '@/models/Category';
 import slugify from 'slugify';
 import { requireAdmin } from '@/lib/apiAuth';
+import { minProductPrice } from '@/lib/price';
 
 // POST /api/products/bulk
 // body: {
 //   category, skuPrefix, description, fabric,
 //   weight (grams per piece, required),
-//   price, compareAtPrice, sizes: [{ size, stock }],
+//   price, compareAtPrice,
+//   sizes: [{ size, stock, price? }],   // price is optional per size (0/empty = use `price`)
 //   images: [url, url, ...], tags,
 //   isReadyToShip, sizeChart: [url, url, ...],
 //   sleeveOptions: [...], zipOptions: [...],
@@ -19,9 +21,9 @@ import { requireAdmin } from '@/lib/apiAuth';
 // - Title = auto-derived from the CATEGORY name + zero-padded number.
 // - SKU = admin-typed short code + zero-padded number.
 // - weight / isReadyToShip / sizeChart / sleeveOptions / zipOptions /
-//   shipping mode+fee are applied identically to every product in the batch.
-//   Per-state shipping rules and Pant/Shawl add-ons are set afterward on
-//   each product's own edit page.
+//   shipping mode+fee / per-size prices are applied identically to every
+//   product in the batch. Per-state shipping rules and Pant/Shawl add-ons
+//   are set afterward on each product's own edit page.
 export const POST = requireAdmin(async (req) => {
   try {
     await dbConnect();
@@ -60,9 +62,15 @@ export const POST = requireAdmin(async (req) => {
     if (!weight || Number(weight) <= 0) {
       return NextResponse.json({ error: 'Weight (grams) is required' }, { status: 400 });
     }
+
+    // Each size keeps its own optional price (0 = use the default price above).
     const sizeEntries = (sizes || [])
       .filter((s) => s.size)
-      .map((s) => ({ size: s.size, stock: Number(s.stock) || 0 }));
+      .map((s) => ({
+        size: s.size,
+        stock: Number(s.stock) || 0,
+        price: Math.max(0, Number(s.price) || 0),
+      }));
     if (sizeEntries.length === 0) {
       return NextResponse.json({ error: 'At least one size with stock is required' }, { status: 400 });
     }
@@ -178,7 +186,8 @@ export const POST = requireAdmin(async (req) => {
           weight: Number(weight),
           tags,
           variants: [variant],
-          basePrice: Number(price),
+          // lowest price across all sizes (used for listing/sorting)
+          basePrice: minProductPrice([variant]) || Number(price),
           isReadyToShip: !!isReadyToShip,
           sizeChart: sizeChartImages,
           sleeveOptions: sleeveOptionsClean,

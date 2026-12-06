@@ -1,5 +1,7 @@
 'use client';
 
+import { sizePrice, variantHasPriceRange } from '@/lib/price';
+
 // Palette: 60% white/cream · 25% navy · 10% gold · 5% pale gold
 // Keep in sync with ProductCard, ColorPackSelector, Navbar and Footer.
 const WHITE = '#FFFFFF';
@@ -123,6 +125,9 @@ export default function ColorSizeSelector({
   const hasSleeveOptions = Array.isArray(sleeveOptions) && sleeveOptions.length > 0;
   const hasZipOptions = Array.isArray(zipOptions) && zipOptions.length > 0;
 
+  // Only show a price under each size when the sizes actually differ in price.
+  const showSizePrices = variantHasPriceRange(activeVariant);
+
   return (
     <div className="space-y-6">
 
@@ -194,7 +199,7 @@ export default function ColorSizeSelector({
                 key={s.size}
                 disabled={outOfStock}
                 onClick={() => onSizeChange(s.size)}
-                className="min-w-[40px] h-[36px] px-2.5 text-sm font-medium transition-colors"
+                className={`min-w-[40px] px-2.5 text-sm font-medium transition-colors ${showSizePrices ? 'py-1.5 leading-tight' : 'h-[36px]'}`}
                 style={{
                   borderRadius: '4px',
                   border: `1px solid ${outOfStock ? LINE : active ? NAVY : GOLD_PALE}`,
@@ -205,6 +210,11 @@ export default function ColorSizeSelector({
                 }}
               >
                 {s.size}
+                {showSizePrices && (
+                  <span className="block text-[11px] font-normal" style={{ opacity: 0.75 }}>
+                    {formatINR(sizePrice(activeVariant, s.size))}
+                  </span>
+                )}
               </button>
             );
           })}

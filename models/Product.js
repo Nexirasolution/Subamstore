@@ -5,6 +5,7 @@ const VariantSchema = new mongoose.Schema(
     color: { type: String, default: '' },
     colorHex: { type: String, default: '#000000' },
     images: [{ type: String }],
+    // Default price for every size in this variant.
     price: { type: Number, required: true },
     compareAtPrice: { type: Number, default: 0 },
 
@@ -12,7 +13,9 @@ const VariantSchema = new mongoose.Schema(
       {
         size: { type: String, required: true },
         stock: { type: Number, default: 0 },
-        sku: { type: String }
+        sku: { type: String },
+        // Optional per-size price. 0 / empty = use the variant price above.
+        price: { type: Number, default: 0, min: 0 }
       }
     ]
   },
@@ -82,7 +85,8 @@ const ProductSchema = new mongoose.Schema(
       ]
     },
 
-    basePrice: { type: Number, required: true }, // used for listing/sorting
+    // Lowest price across all variants and sizes (used for listing/sorting).
+    basePrice: { type: Number, required: true },
     rating: { type: Number, default: 0 },
     reviewCount: { type: Number, default: 0 },
     isBestSeller: { type: Boolean, default: false },

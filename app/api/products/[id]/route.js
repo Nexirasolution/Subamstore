@@ -4,6 +4,7 @@ import { dbConnect } from '@/lib/mongodb';
 import Product from '@/models/Product';
 import Review from '@/models/Review';
 import { requireAdmin } from '@/lib/apiAuth';
+import { minProductPrice } from '@/lib/price';
 
 function getFilter(id) {
   return mongoose.isValidObjectId(id) ? { _id: id } : { slug: id };
@@ -12,10 +13,9 @@ function getFilter(id) {
 export async function GET(req, { params }) {
   await dbConnect();
 
-  // Added `sizeChart` to the category populate — the product detail page
-  // falls back to product.category.sizeChart when the product itself has
-  // no size chart of its own. Without this field selected here, that
-  // fallback is always undefined even if the category has one saved.
+  // `sizeChart` is selected on the category populate — the product detail
+  // page falls back to product.category.sizeChart when the product itself
+  // has no size chart of its own.
   const product = await Product.findOne({
     ...getFilter(params.id),
     isActive: true,
@@ -32,7 +32,7 @@ export async function GET(req, { params }) {
   })
     .limit(8)
     .select('name slug basePrice variants rating')
-    .populate('category', 'name slug type sizeChart'); // kept consistent, though ProductCard doesn't use it today
+    .populate('category', 'name slug type sizeChart');
 
   return NextResponse.json({ product, reviews, related });
 }
@@ -49,15 +49,13 @@ export const PUT = requireAdmin(async (req, { params }) => {
   // Any sku value the client sends is ignored.
   delete body.sku;
 
+  // basePrice = lowest price across all variants and all per-size prices.
   if (body.variants?.length) {
-    body.basePrice = Math.min(...body.variants.map((v) => v.price));
+    body.basePrice = minProductPrice(body.variants);
   }
 
   // body already carries sizeChart / isReadyToShip / sleeveOptions /
-  // zipOptions / pantOptions / shawlOptions when the admin form sends them
-  // — findOneAndUpdate persists whatever fields are present on body, so no
-  // extra handling is required here as long as the Product schema
-  // (models/Product.js) actually defines these paths.
+  // zipOptions / pantOptions / shawlOptions when the admin form sends them.
   const product = await Product.findOneAndUpdate(getFilter(params.id), body, { new: true });
   if (!product) return NextResponse.json({ error: 'Product not found' }, { status: 404 });
 

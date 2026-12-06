@@ -22,7 +22,7 @@ function emptyVariant() {
     images: [''],
     price: '',
     compareAtPrice: '',
-    sizes: [{ size: '', stock: 0, sku: '' }],
+    sizes: [{ size: '', stock: 0, sku: '', price: '' }],
   };
 }
 
@@ -299,6 +299,11 @@ export default function ProductForm({ initial, productId }) {
       pantOptions: (base.pantOptions || []).map((o) => ({ ...o })),
       shawlOptions: (base.shawlOptions || []).map((o) => ({ ...o })),
       shipping: normalizeShipping(base.shipping),
+      // Per-size price: 0 / missing is shown as an empty box (= use variant price).
+      variants: (base.variants || []).map((v) => ({
+        ...v,
+        sizes: (v.sizes || []).map((s) => ({ ...s, price: s.price > 0 ? s.price : '' })),
+      })),
     };
   });
   const [saving, setSaving] = useState(false);
@@ -367,7 +372,7 @@ export default function ProductForm({ initial, productId }) {
   function addSize(vIdx) {
     setForm((f) => {
       const variants = [...f.variants];
-      variants[vIdx] = { ...variants[vIdx], sizes: [...variants[vIdx].sizes, { size: '', stock: 0, sku: '' }] };
+      variants[vIdx] = { ...variants[vIdx], sizes: [...variants[vIdx].sizes, { size: '', stock: 0, sku: '', price: '' }] };
       return { ...f, variants };
     });
   }
@@ -500,6 +505,12 @@ export default function ProductForm({ initial, productId }) {
       return;
     }
 
+    const negativeSizePrice = form.variants.some((v) => v.sizes.some((s) => Number(s.price) < 0));
+    if (negativeSizePrice) {
+      toast.error('Size prices cannot be negative');
+      return;
+    }
+
     setSaving(true);
     // Note: sku is intentionally omitted — it's auto-generated/managed server-side.
     const payload = {
@@ -543,7 +554,8 @@ export default function ProductForm({ initial, productId }) {
         price: Number(v.price),
         compareAtPrice: Number(v.compareAtPrice) || 0,
         images: v.images.filter(Boolean),
-        sizes: v.sizes.map((s) => ({ ...s, stock: Number(s.stock) })),
+        // per-size price: 0 = use the variant price
+        sizes: v.sizes.map((s) => ({ ...s, stock: Number(s.stock), price: Number(s.price) || 0 })),
       })),
     };
     delete payload.sku;
@@ -843,7 +855,7 @@ export default function ProductForm({ initial, productId }) {
                 onChange={(e) => updateVariant(vIdx, 'colorHex', e.target.value)}
               />
               <input
-                placeholder="Price ₹"
+                placeholder="Price ₹ (default for all sizes)"
                 type="number"
                 style={inputStyle}
                 value={v.price}
@@ -882,8 +894,11 @@ export default function ProductForm({ initial, productId }) {
               + Add another image
             </button>
 
-            <p style={{ fontSize: '12px', color: INK_SOFT, fontFamily: 'sans-serif', fontWeight: '500', marginBottom: '6px' }}>
-              Sizes &amp; Stock
+            <p style={{ fontSize: '12px', color: INK_SOFT, fontFamily: 'sans-serif', fontWeight: '500', marginBottom: '2px' }}>
+              Sizes, Stock &amp; Price
+            </p>
+            <p style={{ fontSize: '11px', color: INK_SOFT, fontFamily: 'sans-serif', marginBottom: '8px' }}>
+              Leave a size's price empty to use the variant price above.
             </p>
             {v.sizes.map((s, sIdx) => (
               <div key={sIdx} className="flex gap-2 mb-2 items-center">
@@ -901,6 +916,16 @@ export default function ProductForm({ initial, productId }) {
                   style={{ ...inputStyle, width: '90px', marginTop: 0 }}
                   value={s.stock}
                   onChange={(e) => updateSize(vIdx, sIdx, 'stock', e.target.value)}
+                  onFocus={(e) => (e.target.style.borderColor = PEACH)}
+                  onBlur={(e) => (e.target.style.borderColor = LINE)}
+                />
+                <input
+                  type="number"
+                  min="0"
+                  placeholder="Price ₹ (optional)"
+                  style={{ ...inputStyle, width: '140px', marginTop: 0 }}
+                  value={s.price ?? ''}
+                  onChange={(e) => updateSize(vIdx, sIdx, 'price', e.target.value)}
                   onFocus={(e) => (e.target.style.borderColor = PEACH)}
                   onBlur={(e) => (e.target.style.borderColor = LINE)}
                 />
