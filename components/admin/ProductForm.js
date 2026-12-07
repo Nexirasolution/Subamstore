@@ -959,7 +959,7 @@ export default function ProductForm({ initial, productId }) {
 
       {/* Pant Options */}
       <AddonOptionsEditor
-        title="Pant Options"
+        title="Pant or Shorts Options"
         options={form.pantOptions}
         onAdd={() => addAddonOption('pantOptions')}
         onUpdate={(idx, key, value) => updateAddonOption('pantOptions', idx, key, value)}
@@ -968,7 +968,7 @@ export default function ProductForm({ initial, productId }) {
 
       {/* Shawl Options */}
       <AddonOptionsEditor
-        title="Shawl Options"
+        title="Additional Products Options"
         options={form.shawlOptions}
         onAdd={() => addAddonOption('shawlOptions')}
         onUpdate={(idx, key, value) => updateAddonOption('shawlOptions', idx, key, value)}
