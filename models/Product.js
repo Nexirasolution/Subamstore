@@ -9,13 +9,20 @@ const VariantSchema = new mongoose.Schema(
     price: { type: Number, required: true },
     compareAtPrice: { type: Number, default: 0 },
 
+    // Shipping weight (grams) of ONE piece of this variant.
+    // 0 = not set → falls back to product.weight.
+    weight: { type: Number, default: 0, min: 0 },
+
     sizes: [
       {
         size: { type: String, required: true },
         stock: { type: Number, default: 0 },
         sku: { type: String },
         // Optional per-size price. 0 / empty = use the variant price above.
-        price: { type: Number, default: 0, min: 0 }
+        price: { type: Number, default: 0, min: 0 },
+        // Optional per-size weight (grams of ONE piece).
+        // 0 = not set → falls back to variant.weight, then product.weight.
+        weight: { type: Number, default: 0, min: 0 }
       }
     ]
   },
@@ -45,8 +52,9 @@ const ProductSchema = new mongoose.Schema(
     category: { type: mongoose.Schema.Types.ObjectId, ref: 'Category', required: true },
     fabric: { type: String, default: '' },
 
-    // Shipping weight of ONE piece, in grams. Used to compute order weight
-    // for shipping. 0 = not set → falls back to Settings.weightPerPiece.
+    // DEFAULT shipping weight of ONE piece, in grams.
+    // Resolution order for a cart line: size.weight → variant.weight →
+    // product.weight → Settings.weightPerPiece. 0 = not set.
     weight: { type: Number, default: 0, min: 0 },
 
     tags: [{ type: String }],

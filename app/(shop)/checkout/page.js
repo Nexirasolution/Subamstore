@@ -105,6 +105,8 @@ export default function CheckoutPage() {
 
   // Shipping estimate. Uses an AbortController so a slow, older response can
   // never overwrite a newer one (which could show the wrong shipping fee).
+  // variantId + size are sent so the server can use the size/variant weight
+  // (size → variant → product → store default).
   useEffect(() => {
     if (items.length === 0) {
       setShipping(null);
@@ -126,6 +128,8 @@ export default function CheckoutPage() {
             state: form.state,
             items: items.map((i) => ({
               productId: i.productId,
+              variantId: i.variantId,
+              size: i.size,
               qty: i.qty,
               isCombo: i.isCombo || false,
               comboId: i.comboId
@@ -183,6 +187,8 @@ export default function CheckoutPage() {
             size: i.size,
             qty: i.qty,
             name: i.name,
+            pantOption: addonPayload(i.pantOption),
+            shawlOption: addonPayload(i.shawlOption),
           })),
         }),
       });

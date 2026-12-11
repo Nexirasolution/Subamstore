@@ -15,6 +15,11 @@ const LINE = '#EEE3DA';
 const PAPER = '#FFFFFF';
 const DISABLED_BG = '#F7F2EC';
 
+function emptySize() {
+  // price / weight empty = use the variant's (then product's) value
+  return { size: '', stock: 0, sku: '', price: '', weight: '' };
+}
+
 function emptyVariant() {
   return {
     color: '',
@@ -22,7 +27,8 @@ function emptyVariant() {
     images: [''],
     price: '',
     compareAtPrice: '',
-    sizes: [{ size: '', stock: 0, sku: '', price: '' }],
+    weight: '', // grams per piece; empty = use the product's default weight
+    sizes: [emptySize()],
   };
 }
 
@@ -47,6 +53,9 @@ function normalizeShipping(value) {
     })),
   };
 }
+
+// 0 / missing / negative -> '' so the box shows empty (= "use the fallback").
+const blankIfUnset = (n) => (Number(n) > 0 ? n : '');
 
 // Shared input style
 const inputStyle = {
@@ -86,6 +95,8 @@ const sectionHeadStyle = {
   fontFamily: 'sans-serif',
   marginBottom: '12px',
 };
+
+const hintStyle = { fontSize: '11px', color: INK_SOFT, fontFamily: 'sans-serif' };
 
 function ImageSlot({ value, onChange, onRemove, showRemove }) {
   const [uploading, setUploading] = useState(false);
@@ -289,9 +300,8 @@ export default function ProductForm({ initial, productId }) {
     };
     return {
       ...base,
-      // Existing products saved before weight existed have 0 / undefined —
-      // show the field empty so the admin is prompted to fill it in.
-      weight: base.weight > 0 ? base.weight : '',
+      // Weights of 0 / undefined (older products) show as empty boxes.
+      weight: blankIfUnset(base.weight),
       sizeChart: normalizeSizeChart(base.sizeChart),
       videos: base.videos || [],
       sleeveOptions: base.sleeveOptions || [],
@@ -299,10 +309,16 @@ export default function ProductForm({ initial, productId }) {
       pantOptions: (base.pantOptions || []).map((o) => ({ ...o })),
       shawlOptions: (base.shawlOptions || []).map((o) => ({ ...o })),
       shipping: normalizeShipping(base.shipping),
-      // Per-size price: 0 / missing is shown as an empty box (= use variant price).
+      // Per-size price/weight and variant weight: 0 / missing shows empty
+      // (= use the fallback).
       variants: (base.variants || []).map((v) => ({
         ...v,
-        sizes: (v.sizes || []).map((s) => ({ ...s, price: s.price > 0 ? s.price : '' })),
+        weight: blankIfUnset(v.weight),
+        sizes: (v.sizes || []).map((s) => ({
+          ...s,
+          price: blankIfUnset(s.price),
+          weight: blankIfUnset(s.weight),
+        })),
       })),
     };
   });
@@ -372,7 +388,7 @@ export default function ProductForm({ initial, productId }) {
   function addSize(vIdx) {
     setForm((f) => {
       const variants = [...f.variants];
-      variants[vIdx] = { ...variants[vIdx], sizes: [...variants[vIdx].sizes, { size: '', stock: 0, sku: '', price: '' }] };
+      variants[vIdx] = { ...variants[vIdx], sizes: [...variants[vIdx].sizes, emptySize()] };
       return { ...f, variants };
     });
   }
@@ -490,8 +506,23 @@ export default function ProductForm({ initial, productId }) {
   async function submit(e) {
     e.preventDefault();
 
-    if (!form.weight || Number(form.weight) <= 0) {
-      toast.error('Enter the product weight in grams (used for shipping)');
+    // ---- Weight: size → variant → product default must give every size a weight
+    const productWeight = Number(form.weight) || 0;
+    const allWeights = [
+      form.weight,
+      ...form.variants.flatMap((v) => [v.weight, ...v.sizes.map((s) => s.weight)]),
+    ];
+    if (allWeights.some((w) => w !== '' && w !== undefined && Number(w) < 0)) {
+      toast.error('Weights cannot be negative');
+      return;
+    }
+    const missingWeight = form.variants.some((v) =>
+      v.sizes.some(
+        (s) => !(Number(s.weight) > 0) && !(Number(v.weight) > 0) && !(productWeight > 0)
+      )
+    );
+    if (missingWeight) {
+      toast.error('Every size needs a weight — set it on the size, its variant, or the product default');
       return;
     }
 
@@ -515,7 +546,7 @@ export default function ProductForm({ initial, productId }) {
     // Note: sku is intentionally omitted — it's auto-generated/managed server-side.
     const payload = {
       ...form,
-      weight: Number(form.weight) || 0,
+      weight: productWeight,
       sizeChart: form.sizeChart || [],
       videos: form.videos || [],
       sleeveOptions: form.sleeveOptions || [],
@@ -553,23 +584,35 @@ export default function ProductForm({ initial, productId }) {
         ...v,
         price: Number(v.price),
         compareAtPrice: Number(v.compareAtPrice) || 0,
+        // 0 = use the product's default weight
+        weight: Number(v.weight) || 0,
         images: v.images.filter(Boolean),
-        // per-size price: 0 = use the variant price
-        sizes: v.sizes.map((s) => ({ ...s, stock: Number(s.stock), price: Number(s.price) || 0 })),
+        // per-size price/weight: 0 = use the variant's (then product's) value
+        sizes: v.sizes.map((s) => ({
+          ...s,
+          stock: Number(s.stock),
+          price: Number(s.price) || 0,
+          weight: Number(s.weight) || 0,
+        })),
       })),
     };
     delete payload.sku;
 
     const url = productId ? `/api/products/${productId}` : '/api/products';
     const method = productId ? 'PUT' : 'POST';
-    const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-    const data = await res.json();
-    setSaving(false);
-    if (res.ok) {
-      toast.success(productId ? 'Product updated' : 'Product created');
-      router.push('/admin/products');
-    } else {
-      toast.error(data.error || 'Something went wrong');
+    try {
+      const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+      const data = await res.json();
+      if (res.ok) {
+        toast.success(productId ? 'Product updated' : 'Product created');
+        router.push('/admin/products');
+      } else {
+        toast.error(data.error || 'Something went wrong');
+      }
+    } catch {
+      toast.error('Could not save product, please try again');
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -627,11 +670,10 @@ export default function ProductForm({ initial, productId }) {
             />
           </div>
           <div>
-            <label style={labelStyle}>Weight per piece (grams) *</label>
+            <label style={labelStyle}>Default weight per piece (grams)</label>
             <input
-              required
               type="number"
-              min="1"
+              min="0"
               placeholder="e.g. 250"
               style={inputStyle}
               value={form.weight ?? ''}
@@ -639,6 +681,9 @@ export default function ProductForm({ initial, productId }) {
               onFocus={(e) => (e.target.style.borderColor = PEACH)}
               onBlur={(e) => (e.target.style.borderColor = LINE)}
             />
+            <p style={{ ...hintStyle, marginTop: '4px' }}>
+              Used for shipping when a variant or size has no weight of its own.
+            </p>
           </div>
           <div>
             <label style={labelStyle}>Tags (comma separated)</label>
@@ -839,7 +884,7 @@ export default function ProductForm({ initial, productId }) {
               )}
             </div>
 
-            <div className="grid sm:grid-cols-4 gap-3 mb-3">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-3">
               <input
                 placeholder="Color name (e.g. Green)"
                 style={inputStyle}
@@ -872,6 +917,17 @@ export default function ProductForm({ initial, productId }) {
                 onFocus={(e) => (e.target.style.borderColor = PEACH)}
                 onBlur={(e) => (e.target.style.borderColor = LINE)}
               />
+              <input
+                placeholder={`Weight g${Number(form.weight) > 0 ? ` (default ${form.weight})` : ''}`}
+                type="number"
+                min="0"
+                title="Weight of one piece of this variant, in grams. Empty = product default weight."
+                style={inputStyle}
+                value={v.weight ?? ''}
+                onChange={(e) => updateVariant(vIdx, 'weight', e.target.value)}
+                onFocus={(e) => (e.target.style.borderColor = PEACH)}
+                onBlur={(e) => (e.target.style.borderColor = LINE)}
+              />
             </div>
 
             <p style={{ fontSize: '12px', color: INK_SOFT, fontFamily: 'sans-serif', marginBottom: '8px', fontWeight: '500' }}>
@@ -895,13 +951,14 @@ export default function ProductForm({ initial, productId }) {
             </button>
 
             <p style={{ fontSize: '12px', color: INK_SOFT, fontFamily: 'sans-serif', fontWeight: '500', marginBottom: '2px' }}>
-              Sizes, Stock &amp; Price
+              Sizes, Stock, Price &amp; Weight
             </p>
-            <p style={{ fontSize: '11px', color: INK_SOFT, fontFamily: 'sans-serif', marginBottom: '8px' }}>
-              Leave a size's price empty to use the variant price above.
+            <p style={{ ...hintStyle, marginBottom: '8px' }}>
+              Leave a size's price empty to use the variant price, and its weight empty to use the
+              variant weight (or the product default weight).
             </p>
             {v.sizes.map((s, sIdx) => (
-              <div key={sIdx} className="flex gap-2 mb-2 items-center">
+              <div key={sIdx} className="flex flex-wrap gap-2 mb-2 items-center">
                 <input
                   placeholder="Size (e.g. M, 38, 2-3 Y)"
                   style={{ ...inputStyle, width: '140px', marginTop: 0 }}
@@ -930,8 +987,19 @@ export default function ProductForm({ initial, productId }) {
                   onBlur={(e) => (e.target.style.borderColor = LINE)}
                 />
                 <input
+                  type="number"
+                  min="0"
+                  placeholder="Weight g (optional)"
+                  title="Weight of one piece in this size, in grams. Empty = variant/product weight."
+                  style={{ ...inputStyle, width: '150px', marginTop: 0 }}
+                  value={s.weight ?? ''}
+                  onChange={(e) => updateSize(vIdx, sIdx, 'weight', e.target.value)}
+                  onFocus={(e) => (e.target.style.borderColor = PEACH)}
+                  onBlur={(e) => (e.target.style.borderColor = LINE)}
+                />
+                <input
                   placeholder="SKU (optional)"
-                  style={{ ...inputStyle, flex: 1, marginTop: 0 }}
+                  style={{ ...inputStyle, flex: '1 1 120px', marginTop: 0 }}
                   value={s.sku}
                   onChange={(e) => updateSize(vIdx, sIdx, 'sku', e.target.value)}
                   onFocus={(e) => (e.target.style.borderColor = PEACH)}
@@ -979,8 +1047,8 @@ export default function ProductForm({ initial, productId }) {
       <div style={cardStyle}>
         <p style={sectionHeadStyle}>Shipping</p>
         <p style={{ fontSize: '12px', color: INK_SOFT, fontFamily: 'sans-serif', marginBottom: '12px' }}>
-          "Default" uses the store's weight-based rates. "Fixed fee" is charged per piece.
-          State rules below override this for customers in that state.
+          "Default" uses the store's weight-based rates (size weight → variant weight → product weight).
+          "Fixed fee" is charged per piece. State rules below override this for customers in that state.
         </p>
 
         <div className="grid sm:grid-cols-2 gap-3">

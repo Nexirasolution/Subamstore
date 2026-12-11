@@ -9,21 +9,17 @@ import { minProductPrice } from '@/lib/price';
 // POST /api/products/bulk
 // body: {
 //   category, skuPrefix, description, fabric,
-//   weight (grams per piece, required),
+//   weight (DEFAULT grams per piece; optional if every size has its own weight),
+//   variantWeight (grams; optional, stored on the variant),
 //   price, compareAtPrice,
-//   sizes: [{ size, stock, price? }],   // price is optional per size (0/empty = use `price`)
+//   sizes: [{ size, stock, price?, weight? }],  // price/weight 0 or empty = use the default
 //   images: [url, url, ...], tags,
 //   isReadyToShip, sizeChart: [url, url, ...],
 //   sleeveOptions: [...], zipOptions: [...],
 //   shipping: { mode: 'default' | 'free' | 'fixed', fee }
 // }
 // Creates ONE product per image.
-// - Title = auto-derived from the CATEGORY name + zero-padded number.
-// - SKU = admin-typed short code + zero-padded number.
-// - weight / isReadyToShip / sizeChart / sleeveOptions / zipOptions /
-//   shipping mode+fee / per-size prices are applied identically to every
-//   product in the batch. Per-state shipping rules and Pant/Shawl add-ons
-//   are set afterward on each product's own edit page.
+// Weight used for shipping: size.weight → variant.weight → product.weight → store default.
 export const POST = requireAdmin(async (req) => {
   try {
     await dbConnect();
@@ -35,6 +31,7 @@ export const POST = requireAdmin(async (req) => {
       description = '',
       fabric = '',
       weight = 0,
+      variantWeight = 0,
       price,
       compareAtPrice = 0,
       sizes = [],
@@ -59,20 +56,32 @@ export const POST = requireAdmin(async (req) => {
     if (!price || Number(price) <= 0) {
       return NextResponse.json({ error: 'Price is required' }, { status: 400 });
     }
-    if (!weight || Number(weight) <= 0) {
-      return NextResponse.json({ error: 'Weight (grams) is required' }, { status: 400 });
+    if (Number(weight) < 0 || Number(variantWeight) < 0) {
+      return NextResponse.json({ error: 'Weight cannot be negative' }, { status: 400 });
     }
 
-    // Each size keeps its own optional price (0 = use the default price above).
+    const productWeight = Math.max(0, Number(weight) || 0);
+    const varWeight = Math.max(0, Number(variantWeight) || 0);
+
+    // Each size keeps its own optional price and weight (0 = use the default).
     const sizeEntries = (sizes || [])
       .filter((s) => s.size)
       .map((s) => ({
         size: s.size,
         stock: Number(s.stock) || 0,
         price: Math.max(0, Number(s.price) || 0),
+        weight: Math.max(0, Number(s.weight) || 0),
       }));
     if (sizeEntries.length === 0) {
       return NextResponse.json({ error: 'At least one size with stock is required' }, { status: 400 });
+    }
+
+    // Every size must resolve to some weight so shipping can be calculated.
+    if (!(productWeight > 0) && !(varWeight > 0) && sizeEntries.some((s) => !(s.weight > 0))) {
+      return NextResponse.json(
+        { error: 'Enter a default weight, or a weight for every size' },
+        { status: 400 }
+      );
     }
 
     const sizeChartImages = Array.isArray(sizeChart)
@@ -173,6 +182,7 @@ export const POST = requireAdmin(async (req) => {
           images: [images[i]],
           price: Number(price),
           compareAtPrice: Number(compareAtPrice) || 0,
+          weight: varWeight,
           sizes: sizeEntries.map((s) => ({ ...s })),
         };
 
@@ -183,7 +193,7 @@ export const POST = requireAdmin(async (req) => {
           description,
           category: cat._id,
           fabric,
-          weight: Number(weight),
+          weight: productWeight,
           tags,
           variants: [variant],
           // lowest price across all sizes (used for listing/sorting)

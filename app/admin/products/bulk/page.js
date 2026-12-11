@@ -14,11 +14,12 @@ export default function BulkAddProductsPage() {
   const [skuPrefix, setSkuPrefix] = useState(''); // short code used to build SKUs, e.g. "MT" -> MT001
   const [description, setDescription] = useState('');
   const [fabric, setFabric] = useState('');
-  const [weight, setWeight] = useState(''); // grams per piece, used for shipping
+  const [weight, setWeight] = useState(''); // DEFAULT grams per piece, used for shipping
   const [price, setPrice] = useState(''); // default price for every size
   const [compareAtPrice, setCompareAtPrice] = useState('');
   const [stockBySize, setStockBySize] = useState({}); // { S: 10, M: 10, ... }
   const [priceBySize, setPriceBySize] = useState({}); // { S: '', XL: '1299', ... } blank = use default price
+  const [weightBySize, setWeightBySize] = useState({}); // { S: '', XL: '320', ... } blank = use default weight
 
   // Applies to every product created in this batch
   const [isReadyToShip, setIsReadyToShip] = useState(false);
@@ -37,7 +38,8 @@ export default function BulkAddProductsPage() {
   const [manualSizeName, setManualSizeName] = useState('');
   const [manualSizeStock, setManualSizeStock] = useState('');
   const [manualSizePrice, setManualSizePrice] = useState('');
-  const [manualSizes, setManualSizes] = useState([]); // [{ size, stock, price }]
+  const [manualSizeWeight, setManualSizeWeight] = useState('');
+  const [manualSizes, setManualSizes] = useState([]); // [{ size, stock, price, weight }]
 
   const [files, setFiles] = useState([]); // File[]
   const [previews, setPreviews] = useState([]); // objectURL[]
@@ -63,10 +65,12 @@ export default function BulkAddProductsPage() {
     setCategorySizes(sizes);
     setStockBySize(Object.fromEntries(sizes.map((s) => [s, ''])));
     setPriceBySize(Object.fromEntries(sizes.map((s) => [s, ''])));
+    setWeightBySize(Object.fromEntries(sizes.map((s) => [s, ''])));
     setManualSizes([]);
     setManualSizeName('');
     setManualSizeStock('');
     setManualSizePrice('');
+    setManualSizeWeight('');
   }, [category, categories]);
 
   function toggleSleeveOption(opt) {
@@ -93,13 +97,20 @@ export default function BulkAddProductsPage() {
     const name = manualSizeName.trim().toUpperCase();
     if (!name) return toast.error('Enter a size name (e.g. S, M, Free Size)');
     if (manualSizes.some((s) => s.size === name)) return toast.error('That size is already added');
+    if (Number(manualSizeWeight) < 0) return toast.error('Weight cannot be negative');
     setManualSizes((prev) => [
       ...prev,
-      { size: name, stock: manualSizeStock || '0', price: manualSizePrice || '' },
+      {
+        size: name,
+        stock: manualSizeStock || '0',
+        price: manualSizePrice || '',
+        weight: manualSizeWeight || '',
+      },
     ]);
     setManualSizeName('');
     setManualSizeStock('');
     setManualSizePrice('');
+    setManualSizeWeight('');
   }
 
   function removeManualSize(name) {
@@ -147,24 +158,30 @@ export default function BulkAddProductsPage() {
     if (!category) return toast.error('Select a category');
     if (!skuPrefix.trim()) return toast.error('Enter a SKU code (e.g. MT)');
     if (!price || Number(price) <= 0) return toast.error('Enter a valid price');
-    if (!weight || Number(weight) <= 0) return toast.error('Enter a valid weight in grams');
+    if (weight !== '' && Number(weight) < 0) return toast.error('Weight cannot be negative');
     if (shippingMode === 'fixed' && shippingFee === '') return toast.error('Enter the fixed shipping fee per piece');
     if (files.length === 0) return toast.error('Add at least one image');
 
-    // A size is included when stock OR a price was entered for it.
-    // price 0 = "use the default price above".
+    // A size is included when stock, a price, or a weight was entered for it.
+    // price/weight 0 = "use the default above".
     const fromPredefined = Object.entries(stockBySize)
-      .filter(([size, stock]) => stock !== '' || (priceBySize[size] ?? '') !== '')
+      .filter(([size, stock]) =>
+        stock !== '' ||
+        (priceBySize[size] ?? '') !== '' ||
+        (weightBySize[size] ?? '') !== ''
+      )
       .map(([size, stock]) => ({
         size,
         stock: Number(stock) || 0,
         price: Number(priceBySize[size]) || 0,
+        weight: Number(weightBySize[size]) || 0,
       }));
 
     const fromManual = manualSizes.map((s) => ({
       size: s.size,
       stock: Number(s.stock) || 0,
       price: Number(s.price) || 0,
+      weight: Number(s.weight) || 0,
     }));
 
     const sizes = [...fromPredefined, ...fromManual];
@@ -177,6 +194,12 @@ export default function BulkAddProductsPage() {
     }
 
     if (sizes.some((s) => s.price < 0)) return toast.error('Size prices cannot be negative');
+    if (sizes.some((s) => s.weight < 0)) return toast.error('Size weights cannot be negative');
+
+    // Every size needs a weight — its own, or the default.
+    if (!(Number(weight) > 0) && sizes.some((s) => !(s.weight > 0))) {
+      return toast.error('Enter a default weight, or a weight for every size');
+    }
 
     setSubmitting(true);
     try {
@@ -194,7 +217,7 @@ export default function BulkAddProductsPage() {
           skuPrefix,
           description,
           fabric,
-          weight: Number(weight),
+          weight: Number(weight) || 0,
           price: Number(price),
           compareAtPrice: Number(compareAtPrice) || 0,
           sizes,
@@ -311,18 +334,17 @@ export default function BulkAddProductsPage() {
             />
           </div>
           <div>
-            <label className="block text-sm font-medium mb-1">Weight per piece (grams)</label>
+            <label className="block text-sm font-medium mb-1">Default weight per piece (grams)</label>
             <input
               type="number"
-              min="1"
+              min="0"
               value={weight}
               onChange={(e) => setWeight(e.target.value)}
               placeholder="e.g. 250"
               className="w-full px-3 py-2 text-sm rounded-lg border border-brand-ink/10 outline-none"
-              required
             />
             <p className="text-xs text-brand-ink/40 mt-1">
-              Used to calculate shipping. Applied to every product in this batch.
+              Used to calculate shipping. Sizes with their own weight below override this.
             </p>
           </div>
         </div>
@@ -450,14 +472,15 @@ export default function BulkAddProductsPage() {
 
         {categorySizes.length > 0 && (
           <div>
-            <label className="block text-sm font-medium mb-1">Stock &amp; price per size (applies to every product)</label>
+            <label className="block text-sm font-medium mb-1">Stock, price &amp; weight per size (applies to every product)</label>
             <p className="text-xs text-brand-ink/40 mb-2">
-              Leave a size's price empty to use the default price ({price ? `₹${price}` : 'set above'}).
+              Leave a size's price empty to use the default price ({price ? `₹${price}` : 'set above'}), and its
+              weight empty to use the default weight ({weight ? `${weight} g` : 'set above'}).
             </p>
-            <div className="flex flex-wrap gap-x-5 gap-y-3">
+            <div className="flex flex-col gap-2">
               {categorySizes.map((size) => (
-                <div key={size} className="flex items-center gap-2">
-                  <span className="text-xs font-semibold w-8">{size}</span>
+                <div key={size} className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold w-10">{size}</span>
                   <input
                     type="number"
                     min="0"
@@ -474,6 +497,14 @@ export default function BulkAddProductsPage() {
                     placeholder="Price ₹"
                     className="w-24 px-2 py-1.5 text-sm rounded-lg border border-brand-ink/10 outline-none"
                   />
+                  <input
+                    type="number"
+                    min="0"
+                    value={weightBySize[size] ?? ''}
+                    onChange={(e) => setWeightBySize((prev) => ({ ...prev, [size]: e.target.value }))}
+                    placeholder="Weight g"
+                    className="w-24 px-2 py-1.5 text-sm rounded-lg border border-brand-ink/10 outline-none"
+                  />
                 </div>
               ))}
             </div>
@@ -485,7 +516,7 @@ export default function BulkAddProductsPage() {
             <p className="text-sm font-medium mb-1">No sizes configured for this category</p>
             <p className="text-xs text-brand-ink/50 mb-3">
               Add sizes here for this batch, or go to Categories and set sizes so this shows automatically next time.
-              Price is optional — empty uses the default price.
+              Price and weight are optional — empty uses the default.
             </p>
 
             <div className="flex flex-wrap items-end gap-2 mb-3">
@@ -520,6 +551,17 @@ export default function BulkAddProductsPage() {
                   className="w-28 px-2 py-1.5 text-sm rounded-lg border border-brand-ink/10 outline-none"
                 />
               </div>
+              <div>
+                <label className="block text-xs text-brand-ink/50 mb-1">Weight g</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={manualSizeWeight}
+                  onChange={(e) => setManualSizeWeight(e.target.value)}
+                  placeholder="Optional"
+                  className="w-28 px-2 py-1.5 text-sm rounded-lg border border-brand-ink/10 outline-none"
+                />
+              </div>
               <button
                 type="button"
                 onClick={addManualSize}
@@ -536,7 +578,9 @@ export default function BulkAddProductsPage() {
                     key={s.size}
                     className="flex items-center gap-1 text-xs bg-white border border-brand-ink/10 rounded-full px-2 py-1"
                   >
-                    {s.size}: {s.stock}{s.price ? ` · ₹${s.price}` : ''}
+                    {s.size}: {s.stock}
+                    {s.price ? ` · ₹${s.price}` : ''}
+                    {s.weight ? ` · ${s.weight} g` : ''}
                     <button type="button" onClick={() => removeManualSize(s.size)}>
                       <X size={12} />
                     </button>
